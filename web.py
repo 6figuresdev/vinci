@@ -122,9 +122,12 @@ class App(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if self.path == "/":  # public landing page; the app and its data need the password
+            with open("landing.html", encoding="utf-8") as f:
+                return self.send(200, f.read(), "text/html")
         if not self.allowed():
             return self.ask_password()
-        if self.path == "/":
+        if self.path == "/app":
             return self.send(200, PAGE, "text/html")
         if self.path == "/needs":
             return self.send(200, {"needs": vinci.checklist()})
