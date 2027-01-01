@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Vinci web page. Run: BOX_FOLDER=<id> python3 web.py   then: sprite proxy -s vinci 8080"""
-import datetime, json, os
+import datetime, json, os, socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import vinci
 
@@ -53,14 +53,14 @@ def check(needs):
     return {"rows": rows, "matcher": matcher}
 
 def build(ids):
-    good = {f["id"] for f in vinci.files(FOLDER) if not vinci.expired(f["name"])}
+    good = {f["id"]: f["name"] for f in vinci.files(FOLDER) if not vinci.expired(f["name"])}
     ids = [i for i in dict.fromkeys(ids) if i in good]
     if not ids:
         raise ValueError("No ready files to copy. Check your documents again.")
     name = "Pack " + datetime.datetime.now().strftime("%Y-%m-%d %H%M%S")
     pack = vinci.box("POST", "/folders", {"name": name, "parent": {"id": FOLDER}})
     for i in ids:
-        vinci.box("POST", f"/files/{i}/copy", {"parent": {"id": pack["id"]}})
+        vinci.copy(i, good[i], pack["id"])
     return {"name": name}
 
 class App(BaseHTTPRequestHandler):
@@ -100,4 +100,5 @@ class App(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     print("Vinci is running on port 8080. Press Ctrl+C to stop.")
-    ThreadingHTTPServer(("127.0.0.1", 8080), App).serve_forever()
+    ThreadingHTTPServer.address_family = socket.AF_INET6  # accepts IPv6 and IPv4, for sprite proxy
+    ThreadingHTTPServer(("::", 8080), App).serve_forever()

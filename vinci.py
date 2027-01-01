@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Vinci: turns a checklist plus a Box folder into a ready-to-send application pack.
 Usage: vinci.py probe | check | build      (env: BOX_FOLDER=<folder id>)"""
-import datetime, json, os, re, shutil, subprocess, sys, urllib.error, urllib.request
+import datetime, json, os, re, shutil, subprocess, sys, urllib.error, urllib.request, uuid
 
 def gateway():
     url = os.getenv("BOX_GATEWAY_BASE_URL")
@@ -12,15 +12,27 @@ def gateway():
         sys.exit("No Box connector. Add it in the Fly dashboard and grant this Sprite access.")
     return url.rstrip("/")
 
-def box(method, path, body=None):
-    req = urllib.request.Request(gateway() + "/2.0" + path, method=method,
-        data=json.dumps(body).encode() if body else None,
-        headers={"Content-Type": "application/json"})
+def request(method, path, data=None, headers=None):
+    req = urllib.request.Request(gateway() + path, data=data, method=method, headers=headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.read()
     except urllib.error.HTTPError as e:
         sys.exit(f"Box {method} {path} failed: {e.code} {e.read().decode()[:300]}")
+
+def box(method, path, body=None):
+    return json.loads(request(method, "/2.0" + path, json.dumps(body).encode() if body else None,
+                              {"Content-Type": "application/json"}))
+
+def copy(file_id, name, folder):
+    """The connector has no copy endpoint, so download the file and upload it again."""
+    content = request("GET", f"/2.0/files/{file_id}/content")
+    edge = "vinci" + uuid.uuid4().hex
+    attributes = json.dumps({"name": name, "parent": {"id": folder}})
+    body = (f'--{edge}\r\nContent-Disposition: form-data; name="attributes"\r\n\r\n{attributes}\r\n'
+            f'--{edge}\r\nContent-Disposition: form-data; name="file"; filename="file"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n").encode() + content + f"\r\n--{edge}--\r\n".encode()
+    request("POST", "/upload/files/content", body, {"Content-Type": f"multipart/form-data; boundary={edge}"})
 
 def files(folder):
     items = box("GET", f"/folders/{folder}/items?limit=1000&fields=id,name,type")["entries"]
@@ -91,7 +103,7 @@ def main():
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H%M%S")
     pack = box("POST", "/folders", {"name": f"Pack {stamp}", "parent": {"id": folder}})
     for file_id, name in dict(ready).items():
-        box("POST", f"/files/{file_id}/copy", {"parent": {"id": pack["id"]}})
+        copy(file_id, name, pack["id"])
         print("  copied", name)
     print("Pack ready:", pack["name"])
 
