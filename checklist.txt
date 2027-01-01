@@ -1,0 +1,6 @@
+# one requirement per line
+Passport
+Degree certificate
+Resume CV
+Reference letter
+Proof of address
