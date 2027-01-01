@@ -2,7 +2,7 @@
 """Vinci web page. Run: BOX_FOLDER=<id> python3 web.py   then: sprite proxy -s vinci 8080"""
 import base64, datetime, hmac, json, os, re, socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import vinci
+import ai, vinci
 
 FOLDER = os.getenv("BOX_FOLDER", "0")
 PASSWORD = os.getenv("VINCI_PASSWORD", "")
@@ -30,7 +30,7 @@ small{display:block;color:#5b6b72;overflow-wrap:anywhere}progress{width:100%;hei
 <ul id="list"></ul><button id="build" hidden>Build my pack</button><button class="alt" id="todo" hidden>Copy my to-do list</button>
 <p id="msg" role="status"></p></div>
 <footer><p>Vinci runs on a Fly.io Sprite and reaches Box through a connector, so no Box token is stored here.
-It reads file names, not what is inside. Nothing is created until you approve it, and your originals are never changed.</p></footer></main>
+To read your documents it sends them to Google’s Gemini; if that is unavailable it uses file names. Nothing is created until you approve it, and your originals are never changed.</p></footer></main>
 <script>
 const $=id=>document.getElementById(id);let rows=[];
 const presets={"Job":["Resume CV","Cover letter","Degree certificate","Reference letter"],
@@ -71,21 +71,25 @@ def days_left(name):
     except ValueError:
         return None
 
+EXPIRED = set()  # ids found expired by the last check
+
 def check(needs):
     found = {f["name"]: f["id"] for f in vinci.files(FOLDER)}
-    matches = vinci.agent_match(needs, list(found))
-    matcher = "Claude" if matches else "file name matching"
-    matches = matches or vinci.keyword_match(needs, list(found))
+    read = ai.match(needs, found)
+    matches = read or {n: (f, None) for n, f in vinci.keyword_match(needs, list(found)).items()}
+    matcher = "Gemini reading your documents" if read else "file names only (AI unavailable)"
     rows = []
-    for need, name in matches.items():
-        days = days_left(name)
-        status = ("Missing" if not name else "Expired" if vinci.expired(name)
+    for need, (name, expiry) in matches.items():
+        days = days_left(f"exp-{expiry}" if expiry else name)
+        status = ("Missing" if not name else "Expired" if days is not None and days < 0
                   else "Soon" if days is not None and days <= 180 else "Ready")
+        if status == "Expired":
+            EXPIRED.add(found[name])
         rows.append({"need": need, "file": name, "id": found.get(name), "status": status, "days": days})
     return {"rows": rows, "matcher": matcher}
 
 def build(ids, todo=()):
-    good = {f["id"]: f["name"] for f in vinci.files(FOLDER) if not vinci.expired(f["name"])}
+    good = {f["id"]: f["name"] for f in vinci.files(FOLDER) if not vinci.expired(f["name"]) and f["id"] not in EXPIRED}
     ids = [i for i in dict.fromkeys(ids) if i in good]
     if not ids:
         raise ValueError("No usable files. Check your documents again.")
