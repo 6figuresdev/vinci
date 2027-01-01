@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Vinci web page. Run: BOX_FOLDER=<id> python3 web.py   then: sprite proxy -s vinci 8080"""
-import datetime, json, os, socket
+import base64, datetime, hmac, json, os, socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import vinci
 
 FOLDER = os.getenv("BOX_FOLDER", "0")
+PASSWORD = os.getenv("VINCI_PASSWORD", "")
 
 PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Vinci</title>
@@ -71,13 +72,24 @@ class App(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def local(self):
-        # Blocks other websites from reaching this page through your browser
-        return self.headers.get("Host", "").split(":")[0] in ("localhost", "127.0.0.1")
+    def allowed(self):
+        # With a password, the public Sprite URL works. Without one, only localhost does.
+        if not PASSWORD:
+            return self.headers.get("Host", "").split(":")[0] in ("localhost", "127.0.0.1")
+        try:
+            given = base64.b64decode(self.headers.get("Authorization", "")[6:]).split(b":", 1)[1]
+        except (ValueError, IndexError):
+            given = b""
+        return hmac.compare_digest(given, PASSWORD.encode())
+
+    def ask_password(self):
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Vinci"')
+        self.end_headers()
 
     def do_GET(self):
-        if not self.local():
-            return self.send(403, {"error": "Open this through localhost."})
+        if not self.allowed():
+            return self.ask_password()
         if self.path == "/":
             return self.send(200, PAGE, "text/html")
         if self.path == "/needs":
@@ -85,7 +97,7 @@ class App(BaseHTTPRequestHandler):
         self.send(404, {"error": "Not found"})
 
     def do_POST(self):
-        if not self.local() or self.headers.get("Content-Type") != "application/json":
+        if not self.allowed() or self.headers.get("Content-Type") != "application/json":
             return self.send(403, {"error": "Request refused."})
         try:
             data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
