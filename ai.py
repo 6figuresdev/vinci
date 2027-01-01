@@ -2,7 +2,7 @@
 import base64, json, os, urllib.request
 import vinci
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+MODELS = ["gemini-3.8-flash", "gemini-4-hydrogen"]  # second is the backup
 TYPES = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
 def key():
@@ -27,12 +27,20 @@ def match(needs, found):
             if len(data) <= 3_000_000:
                 parts += [{"text": f"Document {i}:"}, {"inline_data": {
                     "mime_type": TYPES[os.path.splitext(name)[1].lower()], "data": base64.b64encode(data).decode()}}]
-        req = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
-            data=json.dumps({"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json"}}).encode(),
-            headers={"Content-Type": "application/json", "x-goog-api-key": key()})
-        with urllib.request.urlopen(req, timeout=90) as r:
-            reply = json.load(r)["candidates"][0]["content"]["parts"]
+        body = json.dumps({"contents": [{"parts": parts}], "generationConfig": {
+            "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}}).encode()
+        for model in MODELS:
+            try:
+                req = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key()})
+                with urllib.request.urlopen(req, timeout=50) as r:
+                    reply = json.load(r)["candidates"][0]["content"]["parts"]
+                break
+            except Exception as e:
+                print("Gemini unavailable:", model, e, flush=True)
+        else:
+            return None
         answer = json.loads("".join(p.get("text", "") for p in reply))
         result = {}
         for need in needs:
