@@ -26,7 +26,9 @@ def box(method, path, body=None):
 
 def copy(file_id, name, folder):
     """The connector has no copy endpoint, so download the file and upload it again."""
-    content = request("GET", f"/2.0/files/{file_id}/content")
+    upload(name, request("GET", f"/2.0/files/{file_id}/content"), folder)
+
+def upload(name, content, folder):
     edge = "vinci" + uuid.uuid4().hex
     attributes = json.dumps({"name": name, "parent": {"id": folder}})
     body = (f'--{edge}\r\nContent-Disposition: form-data; name="attributes"\r\n\r\n{attributes}\r\n'
@@ -50,11 +52,14 @@ def expired(name):
         return False
 
 def keyword_match(needs, names):
-    words = lambda s: set(re.findall(r"[a-z]+", s.lower()))
+    """A file matches only if it shares most of the meaningful words, so a degree is not a birth certificate."""
+    skip = {"of", "proof", "the", "a", "my", "letter", "academic", "pdf", "exp"}
+    words = lambda s: {"resume" if w == "cv" else w for w in re.findall(r"[a-z]+", s.lower())} - skip
     result = {}
     for need in needs:
-        score, best = max(((len(words(need) & words(n)), n) for n in names), default=(0, None))
-        result[need] = best if score else None
+        wanted = words(need) or {""}
+        score, best = max(((len(wanted & words(n)) / len(wanted), n) for n in names), default=(0, None))
+        result[need] = best if score > 0.5 else None
     return result
 
 def agent_match(needs, names):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Vinci web page. Run: BOX_FOLDER=<id> python3 web.py   then: sprite proxy -s vinci 8080"""
-import base64, datetime, hmac, json, os, socket
+import base64, datetime, hmac, json, os, re, socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import vinci
 
@@ -11,58 +11,92 @@ PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Vinci</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#1d3b4a;color:#17242b;font:16px/1.5 system-ui,sans-serif;padding:32px 16px}
-main{max-width:640px;margin:auto}h1{color:#fff;font:700 52px/1 Georgia,serif;margin:0}
-header p{color:#c8dbe2;margin:8px 0 24px}.sheet{background:#fbfcfa;padding:24px;border-radius:4px;border-top:14px solid #d9b56c}
-label{font-weight:600;display:block;margin-bottom:8px}textarea{width:100%;height:150px;padding:12px;font:inherit;border:1px solid #aab8bd}
-button{font:600 16px system-ui;background:#1d3b4a;color:#fff;border:0;padding:12px 20px;margin-top:12px;cursor:pointer}
-button:disabled{opacity:.4;cursor:default}:focus-visible{outline:3px solid #d9b56c}
-ul{list-style:none;padding:0;margin:20px 0 0}li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #dde3e2}
-small{display:block;color:#5b6b72;overflow-wrap:anywhere}
-.stamp{font:700 15px Georgia,serif;border:3px double;padding:3px 10px;transform:rotate(-4deg)}
-.Ready{color:#17663f}.Expired{color:#a8321f}.Missing{color:#8a6100}#msg{margin:16px 0 0;font-weight:600}
+main{max-width:660px;margin:auto}h1{color:#fff;font:700 52px/1 Georgia,serif;margin:0}
+header p,footer{color:#c8dbe2}header p{margin:8px 0 24px}.sheet{background:#fbfcfa;padding:24px;border-radius:4px;border-top:14px solid #d9b56c}
+h2{font-size:17px;margin:0 0 8px}textarea{width:100%;padding:12px;font:inherit;border:1px solid #aab8bd}
+button{font:600 15px system-ui;background:#1d3b4a;color:#fff;border:2px solid #1d3b4a;padding:10px 16px;margin:8px 8px 0 0;cursor:pointer}
+button.alt{background:none;color:#1d3b4a}button:disabled{opacity:.4}:focus-visible{outline:3px solid #d9b56c}
+ul{list-style:none;padding:0;margin:12px 0}li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #dde3e2}
+small{display:block;color:#5b6b72;overflow-wrap:anywhere}progress{width:100%;height:14px;accent-color:#17663f}
+.stamp{font:700 14px Georgia,serif;border:3px double;padding:3px 10px;transform:rotate(-4deg);white-space:nowrap}
+.Ready{color:#17663f}.Expired{color:#a8321f}.Missing,.Soon{color:#8a6100}details{margin:16px 0}#msg{font-weight:600}
 </style><main><header><h1>Vinci</h1><p>Gets your job, scholarship or visa documents ready to send.</p></header>
-<div class="sheet"><label for="needs">What does the application ask for? One document per line.</label>
-<textarea id="needs"></textarea><button id="check">Check my documents</button>
-<ul id="list"></ul><button id="build" hidden>Build my pack</button><p id="msg" role="status"></p></div></main>
+<div class="sheet"><h2>What are you applying for?</h2><div id="presets"></div>
+<details><summary>Or paste the advert and let Vinci pick out the documents</summary>
+<textarea id="advert" rows="4" aria-label="Application advert"></textarea><button class="alt" id="read">Read the advert</button></details>
+<h2>Documents needed, one per line</h2><textarea id="needs" rows="6" aria-label="Documents needed"></textarea>
+<button id="check">Check my documents</button>
+<div id="score" hidden><p id="total"></p><progress id="bar"></progress></div>
+<ul id="list"></ul><button id="build" hidden>Build my pack</button><button class="alt" id="todo" hidden>Copy my to-do list</button>
+<p id="msg" role="status"></p></div>
+<footer><p>Vinci runs on a Fly.io Sprite and reaches Box through a connector, so no Box token is stored here.
+It reads file names, not what is inside. Nothing is created until you approve it, and your originals are never changed.</p></footer></main>
 <script>
-const $=id=>document.getElementById(id);let ids=[];
+const $=id=>document.getElementById(id);let rows=[];
+const presets={"Job":["Resume CV","Cover letter","Degree certificate","Reference letter"],
+"Scholarship":["Passport","Academic transcript","Degree certificate","Reference letter","Personal statement"],
+"Visa":["Passport","Bank statement","Proof of address","Passport photograph"]};
+const known={"Passport":/passport(?! ?photo)/i,"Passport photograph":/photo/i,"Resume CV":/\\bcv\\b|resume|résumé/i,"Cover letter":/cover(ing)? letter/i,
+"Degree certificate":/degree|bachelor|b\\.?sc/i,"Academic transcript":/transcript/i,"Reference letter":/reference|recommendation/i,
+"Personal statement":/personal statement|motivation/i,"Bank statement":/bank statement|proof of funds/i,"Proof of address":/proof of (address|residence)|utility bill/i,"Birth certificate":/birth certificate/i};
+function reset(){rows=[];$("list").replaceChildren();$("score").hidden=$("build").hidden=$("todo").hidden=true;$("msg").textContent=""}
+function fill(list){$("needs").value=list.join("\\n");reset()}
+for(const name in presets){const b=document.createElement("button");b.className="alt";b.textContent=name;b.onclick=()=>fill(presets[name]);$("presets").append(b)}
+$("read").onclick=()=>{const found=Object.keys(known).filter(k=>known[k].test($("advert").value));
+ if(found.length)fill(found);else $("msg").textContent="No document names found. Type them in the list."};
 async function call(path,body){const r=await fetch(path,body&&{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-const d=await r.json();if(!r.ok)throw Error(d.error);return d}
+ const d=await r.json();if(!r.ok)throw Error(d.error);return d}
 async function run(btn,wait,fn){btn.disabled=true;$("msg").textContent=wait;try{await fn()}catch(e){$("msg").textContent=e.message}btn.disabled=false}
-call("/needs").then(d=>$("needs").value=d.needs.join("\\n"));
-$("needs").oninput=()=>{$("build").hidden=true;$("list").replaceChildren();ids=[]};
-$("check").onclick=e=>run(e.target,"Checking your Box folder…",async()=>{
- $("build").hidden=true;$("list").replaceChildren();
- const d=await call("/check",{needs:$("needs").value.split("\\n").map(s=>s.trim()).filter(Boolean)});
- ids=[];for(const row of d.rows){const li=document.createElement("li"),t=document.createElement("div"),s=document.createElement("small"),b=document.createElement("span");
- t.textContent=row.need;s.textContent=row.file||"No matching file";t.append(s);b.className="stamp "+row.status;b.textContent=row.status;li.append(t,b);$("list").append(li);
- if(row.status==="Ready")ids.push(row.id)}
- $("build").hidden=!ids.length;$("build").disabled=false;
- $("msg").textContent=ids.length+" of "+d.rows.length+" ready. Matched by "+d.matcher+"."});
-$("build").onclick=e=>{if(!confirm("Copy the ready files into a new Box folder?"))return;
- run(e.target,"Building your pack…",async()=>{const d=await call("/build",{ids});$("msg").textContent="Pack ready in Box: "+d.name;e.target.hidden=true})};
+call("/needs").then(d=>fill(d.needs));$("needs").oninput=reset;
+const usable=()=>rows.filter(r=>r.status==="Ready"||r.status==="Soon");
+const todos=()=>rows.filter(r=>r.status!=="Ready").map(r=>(r.status==="Missing"?"Get: ":r.status==="Soon"?"Renew soon: ":"Replace: ")+r.need);
+$("check").onclick=e=>run(e.target,"Checking your Box folder…",async()=>{reset();$("msg").textContent="Checking your Box folder…";
+ const d=await call("/check",{needs:$("needs").value.split("\\n").map(s=>s.trim()).filter(Boolean)});rows=d.rows;
+ for(const row of rows){const li=document.createElement("li"),t=document.createElement("div"),s=document.createElement("small"),b=document.createElement("span");
+  t.textContent=row.need;s.textContent=row.file?row.file+(row.days===null?"":row.days<0?" (expired "+-row.days+" days ago)":" ("+row.days+" days left)"):"No matching file";
+  t.append(s);b.className="stamp "+row.status;b.textContent=row.status==="Soon"?"Expires soon":row.status;li.append(t,b);$("list").append(li)}
+ const n=usable().length;$("score").hidden=false;$("bar").max=rows.length;$("bar").value=n;
+ $("total").textContent=n+" of "+rows.length+" documents can be sent today";
+ $("build").hidden=!n;$("todo").hidden=!todos().length;$("msg").textContent="Matched by "+d.matcher+"."});
+$("todo").onclick=()=>navigator.clipboard.writeText(todos().join("\\n")).then(()=>$("msg").textContent="To-do list copied.");
+$("build").onclick=e=>{if(!confirm("Create a new Box folder with the usable files?"))return;
+ run(e.target,"Building your pack…",async()=>{const d=await call("/build",{ids:usable().map(r=>r.id),todo:todos()});
+ $("msg").textContent="Pack ready in Box: "+d.name+" ("+d.count+" files and a summary)";e.target.hidden=true})};
 </script></html>"""
+
+def days_left(name):
+    m = re.search(r"exp[-_ ]?(\d{4}-\d{2}-\d{2})", name or "", re.I)
+    try:
+        return (datetime.date.fromisoformat(m[1]) - datetime.date.today()).days if m else None
+    except ValueError:
+        return None
 
 def check(needs):
     found = {f["name"]: f["id"] for f in vinci.files(FOLDER)}
     matches = vinci.agent_match(needs, list(found))
-    matcher = "Claude" if matches else "simple word matching"
+    matcher = "Claude" if matches else "file name matching"
     matches = matches or vinci.keyword_match(needs, list(found))
-    rows = [{"need": n, "file": f, "id": found.get(f),
-             "status": "Missing" if not f else "Expired" if vinci.expired(f) else "Ready"}
-            for n, f in matches.items()]
+    rows = []
+    for need, name in matches.items():
+        days = days_left(name)
+        status = ("Missing" if not name else "Expired" if vinci.expired(name)
+                  else "Soon" if days is not None and days <= 180 else "Ready")
+        rows.append({"need": need, "file": name, "id": found.get(name), "status": status, "days": days})
     return {"rows": rows, "matcher": matcher}
 
-def build(ids):
+def build(ids, todo=()):
     good = {f["id"]: f["name"] for f in vinci.files(FOLDER) if not vinci.expired(f["name"])}
     ids = [i for i in dict.fromkeys(ids) if i in good]
     if not ids:
-        raise ValueError("No ready files to copy. Check your documents again.")
+        raise ValueError("No usable files. Check your documents again.")
     name = "Pack " + datetime.datetime.now().strftime("%Y-%m-%d %H%M%S")
     pack = vinci.box("POST", "/folders", {"name": name, "parent": {"id": FOLDER}})
     for i in ids:
         vinci.copy(i, good[i], pack["id"])
-    return {"name": name}
+    lines = [name, "", "Included:"] + ["- " + good[i] for i in ids] + ["", "Still to do:"]
+    lines += ["- " + str(t) for t in todo] or ["- Nothing"]
+    vinci.upload("Pack summary.txt", "\n".join(lines).encode(), pack["id"])
+    return {"name": name, "count": len(ids)}
 
 class App(BaseHTTPRequestHandler):
     def send(self, code, data, kind="application/json"):
@@ -104,7 +138,7 @@ class App(BaseHTTPRequestHandler):
             if self.path == "/check":
                 return self.send(200, check(data["needs"]))
             if self.path == "/build":
-                return self.send(200, build(data["ids"]))
+                return self.send(200, build(data["ids"], data.get("todo", [])))
             self.send(404, {"error": "Not found"})
         except (Exception, SystemExit) as e:  # vinci.py exits on Box errors
             self.send(500, {"error": str(e)})
